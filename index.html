@@ -349,7 +349,7 @@
       <div class="container py-2 flex-1 flex flex-col break-words">
         <div class="mt-5 flex flex-col justify-center text-center gap-2">
           <h3 class="text-xl font-bold">Search Consumer</h3>
-          <div class="text-xs opacity-60" x-show="fileInfo" x-text="fileInfo ? `${fileInfo.name} · ${fileInfo.count.toLocaleString()} consumers · loaded ${fileInfo.loadedAt}` : ''"></div>
+          <div class="text-xs opacity-60" x-show="fileInfo" x-text="fileInfo ? `${fileInfo.name.split(', ').length} file${fileInfo.name.includes(', ') ? 's' : ''} · ${fileInfo.count.toLocaleString()} consumers · loaded ${fileInfo.loadedAt}` : ''"></div>
           <ul class="flex flex-wrap items-center justify-center mt-1 font-medium text-sm gap-2 gap-x-4">
             <template x-for="opt in ['Name & Address','Mobile Number','Account Id','Meter Number','Old AC No.','Old SC No.']">
               <li class="flex items-center gap-2">
