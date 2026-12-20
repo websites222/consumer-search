@@ -190,16 +190,13 @@
       async syncFromServer(oldMeta) {
         this.syncing = true; this.fileError = '';
         try {
-          const files = [];
-          for (let i = 1; i <= 30; i++) {
-            const name = i === 1 ? DATA_FILE : DATA_FILE.replace(/(\.\w+)$/, i + '$1');
-            const res = await fetch(name, { cache: 'no-cache' });
-            if (!res.ok) {
-              if (i === 1) throw new Error(`${DATA_FILE} nahi mili (HTTP ${res.status}). File ko repo mein index.html ke saath rakhein.`);
-              break;
-            }
-            files.push({ name, res });
-          }
+          // master.xlsx, master1.xlsx, master2.xlsx ... master30.xlsx - jo-jo mil jaaye sab (beech mein gap ho to bhi chalega)
+          const ext = DATA_FILE.match(/(\.\w+)$/)[1], base = DATA_FILE.slice(0, -ext.length);
+          const names = [DATA_FILE];
+          for (let i = 1; i <= 30; i++) names.push(base + i + ext);
+          const got = await Promise.all(names.map(name => fetch(name, { cache: 'no-cache' }).then(res => ({ name, res })).catch(() => ({ name, res: null }))));
+          const files = got.filter(g => g.res && g.res.ok);
+          if (!files.length) throw new Error(`Repo mein ${DATA_FILE} (ya master2.xlsx, master3.xlsx ...) nahi mili. Files ko index.html ke saath same folder mein rakhein.`);
           const sig = files.map(f => (f.res.headers.get('etag') || '') + '|' + (f.res.headers.get('last-modified') || '') + '|' + (f.res.headers.get('content-length') || '')).join('#');
           if (oldMeta && oldMeta.sig === sig && sig.replace(/[|#]/g, '') !== '') { this.syncing = false; return; }
           let rows = [];
