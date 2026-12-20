@@ -132,6 +132,11 @@
       user: (() => { try { return JSON.parse(localStorage.getItem('cs_user')); } catch (e) { return null; } })(),
       form: { username: '', password: '' }, errors: {}, loggingIn: false,
 
+      notify(type, message) {
+        this.alert = { type, message };
+        setTimeout(() => { this.alert = null; }, 6000);
+      },
+
       init() { if (this.user) this.loadData(); },
 
       async login() {
