@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html x-data="{darkMode:$persist(false)}" :class="darkMode?'dark':'light'" lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Consumer Search</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" referrerpolicy="no-referrer" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,typography,aspect-ratio"></script>
+  <style type="text/tailwindcss">
+    @import url(https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=fallback);
+    @tailwind base;
+    @tailwind components;
+    @tailwind utilities;
+    @layer components {
+      .form-radio {@apply text-primary-500 dark:bg-dark-700 focus:border-primary-500 focus:ring-primary-500 transition duration-300;}
+      .form-input {@apply w-full text-sm rounded dark:bg-dark-800 border-dark-300 dark:border-dark-600 placeholder-dark-400 focus:border-primary-500 dark:focus:border-primary-500 focus:ring-primary-500 transition duration-300;}
+      ::-webkit-scrollbar {@apply w-2.5 sm:w-3;}
+      ::-webkit-scrollbar-track {@apply bg-white;}
+      ::-webkit-scrollbar-thumb {@apply bg-dark-300 hover:bg-primary-500 rounded-full;}
+      html.dark ::-webkit-scrollbar-track {@apply bg-dark-600;}
+      html.dark ::-webkit-scrollbar-thumb {@apply bg-dark-800 hover:bg-primary-400;}
+    }
+    @layer utilities { [x-cloak] { display: none !important; } }
+  </style>
+  <script>
+    const sky   = {50:"#f0f9ff",100:"#e0f2fe",200:"#bae6fd",300:"#7dd3fc",400:"#38bdf8",500:"#0ea5e9",600:"#0284c7",700:"#0369a1",800:"#075985",900:"#0c4a6e"};
+    const stone = {50:"#fafaf9",100:"#f5f5f4",200:"#e7e5e4",300:"#d6d3d1",400:"#a8a29e",500:"#78716c",600:"#57534e",700:"#44403c",800:"#292524",900:"#1c1917"};
+    const green = {50:"#f0fdf4",100:"#dcfce7",200:"#bbf7d0",300:"#86efac",400:"#4ade80",500:"#22c55e",600:"#16a34a",700:"#15803d"};
+    const rose  = {50:"#fff1f2",100:"#ffe4e6",200:"#fecdd3",300:"#fda4af",400:"#fb7185",500:"#f43f5e",600:"#e11d48",700:"#be123c"};
+    const invert = {DEFAULT:'#FFF','50':'#444','100':'#333','200':'#222','300':'#111','400':'#000','500':'#FFF','600':'#FFF'};
+    tailwind.config = { darkMode:'class', theme:{ extend:{
+      colors:{ primary:sky, dark:stone, success:green, error:rose, invert:invert },
+      container:{ center:true, padding:{DEFAULT:'0.5rem', sm:'1rem', lg:'0.5rem', xl:'0.5rem'} },
+      screens:{ 'xs':'412px' },
+      fontFamily:{ sans:['Inter','Roboto','sans-serif'] },
+      fontSize:{ md:['0.9375rem','1.357rem'] }
+    }}};
+  </script>
+
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1/dayjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/persist@3.x.x/dist/cdn.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+
+  <script>
+  // ---------- IndexedDB (browser mein data save, har baar upload na karna pade) ----------
+  const DB = {
+    open() {
+      return new Promise((res, rej) => {
+        const r = indexedDB.open('consumer-search', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('kv');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    },
+    async get(key) {
+      const db = await this.open();
+      return new Promise((res, rej) => {
+        const q = db.transaction('kv').objectStore('kv').get(key);
+        q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+      });
+    },
+    async set(key, val) {
+      const db = await this.open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(val, key);
+        t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+      });
+    },
+    async del(key) {
+      const db = await this.open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete(key);
+        t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+      });
+    }
+  };
+
+  // ---------- Master data ----------
+  const HEADERS = ['SDO_CODE','ACCT_ID','MOBILE_NO','NAME','ADDRESS','SUPPLY_TYPE','LOAD','LOAD_UNIT','CON_STATUS','SERIAL_NBR','LAST_BILL_DATE','TOTAL_OUTSTANDING','LAST_PAY_AMT','LAST_PAY_DATE','SUBSTATION','FEEDER','METER_BADGE_NO','LATITUDE','LONGTIUDE','OLD_AC_NO','OLD_SC_NO','LAST_OK_READING'];
+  const DATE_FIELDS = ['LAST_BILL_DATE','LAST_PAY_DATE'];
+  const DATA_FILE = 'master.xlsx';   // <-- repo mein jis naam se Excel rakhoge wahi naam
+  let MASTER = [];   // reactive proxy se bahar rakha hai (badi list ke liye fast)
+
+  function toStr(v, isDate) {
+    if (v === null || v === undefined) return '';
+    if (v instanceof Date) return isNaN(v) ? '' : dayjs(v).format('YYYY-MM-DD');
+    return String(v).trim();
+  }
+
+  function normalizeRows(json) {
+    return json.map(raw => {
+      const r = {};
+      for (const k in raw) r[String(k).trim().toUpperCase().replace(/\s+/g, '_')] = raw[k];
+      if (r.LONGITUDE !== undefined && r.LONGTIUDE === undefined) r.LONGTIUDE = r.LONGITUDE;
+      const o = {};
+      HEADERS.forEach(h => { o[h.toLowerCase()] = toStr(r[h]); });
+      o._s = (o.name + ' ' + o.address).toLowerCase();
+      return o;
+    });
+  }
+
+  const FIELD_FOR = {
+    'Mobile Number': ['mobile_no'],
+    'Account Id':    ['acct_id'],
+    'Meter Number':  ['meter_badge_no', 'serial_nbr'],
+    'Old AC No.':    ['old_ac_no'],
+    'Old SC No.':    ['old_sc_no'],
+  };
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  function fmtDate(v) {
+    if (!v) return '-';
+    const d = dayjs(v);
+    return d.isValid() ? d.format('DD-MMM-YYYY') : v;
+  }
+
+  // ---------- Alpine app ----------
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('app', () => ({
+      ready: false, syncing: false, fileInfo: null, fileError: '',
+      searchBy: 'Name & Address', searchString: '',
+      isProcessing: false, searched: false,
+      matches: [], results: [], total: 0, pageSize: 20, loadTime: 0,
+      alert: null,
+
+      async init() {
+        let cached = null;
+        try { cached = await DB.get('master'); } catch (e) { console.warn(e); }
+        if (cached && cached.rows) {           // pehle saved data turant dikhao
+          MASTER = cached.rows; this.fileInfo = cached.meta; this.ready = true;
+        }
+        await this.syncFromServer(cached && cached.meta);
+      },
+
+      // GitHub repo mein rakhi DATA_FILE ko uthata hai; badli ho tabhi dobara parse karta hai
+      async syncFromServer(oldMeta) {
+        this.syncing = true; this.fileError = '';
+        try {
+          const res = await fetch(DATA_FILE + '?_=' + (oldMeta ? '' : Date.now()), { cache: 'no-cache' });
+          if (!res.ok) throw new Error(`${DATA_FILE} nahi mili (HTTP ${res.status}). File ko repo mein index.html ke saath rakhein.`);
+          const sig = (res.headers.get('etag') || '') + '|' + (res.headers.get('last-modified') || '') + '|' + (res.headers.get('content-length') || '');
+          if (oldMeta && oldMeta.sig === sig && sig !== '||') { this.syncing = false; return; }
+          const buf = await res.arrayBuffer();
+          await new Promise(r => setTimeout(r, 30));
+          const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const json = XLSX.utils.sheet_to_json(ws, { defval: '', raw: true });
+          if (!json.length) throw new Error('Excel mein koi data nahi mila.');
+          const keys = Object.keys(json[0]).map(k => String(k).trim().toUpperCase().replace(/\s+/g, '_'));
+          const missing = ['ACCT_ID', 'NAME'].filter(h => !keys.includes(h));
+          if (missing.length) throw new Error('Ye zaroori columns nahi mile: ' + missing.join(', '));
+          const rows = normalizeRows(json);
+          const meta = { name: DATA_FILE, count: rows.length, sig, loadedAt: new Date().toLocaleString() };
+          MASTER = rows; this.fileInfo = meta; this.ready = true;
+          this.reset();
+          try { await DB.set('master', { rows, meta }); } catch (e) { console.warn(e); }
+        } catch (e) {
+          this.fileError = e.message || String(e);
+        } finally { this.syncing = false; }
+      },
+
+      reset() {
+        this.results = []; this.matches = []; this.total = 0; this.searched = false; this.isProcessing = false;
+      },
+
+      search() {
+        const q = this.searchString.trim().toLowerCase();
+        if (!q) { this.notify('error', 'You have not entered any search item!'); return; }
+        this.isProcessing = true;
+        const t0 = performance.now();
+        setTimeout(() => {
+          let out;
+          if (this.searchBy === 'Name & Address') {
+            const re = new RegExp(q.split(/\s+/).map(esc).join('.*'));
+            out = MASTER.filter(r => re.test(r._s));
+          } else {
+            const fields = FIELD_FOR[this.searchBy];
+            out = MASTER.filter(r => fields.some(f => r[f].toLowerCase().includes(q)));
+          }
+          this.matches = out;
+          this.total = out.length;
+          this.results = out.slice(0, this.pageSize);
+          this.searched = true;
+          this.loadTime = ((performance.now() - t0) / 1000).toFixed(2);
+          this.isProcessing = false;
+        }, 20);
+      },
+
+      loadMore() {
+        this.results = this.matches.slice(0, this.results.length + this.pageSize);
+      },
+
+      fmtDate,
+    }));
+  });
+  </script>
+</head>
+
+<body class="antialiased text-md md:text-base text-dark-700 bg-dark-100 dark:text-dark-300 dark:bg-dark-800 overscroll-y-none">
+<div x-data="app" x-cloak class="flex flex-col min-h-screen">
+
+  <!-- Header -->
+  <header class="print:hidden relative">
+    <div class="fixed inset-x-0 top-0 z-30 bg-white dark:bg-dark-600 shadow">
+      <div class="container flex justify-between items-center gap-2 h-16">
+        <div class="flex items-center gap-2 font-extrabold text-lg">
+          <i class="fa fa-bolt text-primary-500"></i> Consumer Search
+        </div>
+        <div class="flex gap-1 sm:gap-2 items-center">
+          <button x-show="ready" @click="syncFromServer(fileInfo)" :disabled="syncing" title="Data refresh karein" class="h-10 w-10 rounded-lg bg-dark-200/80 dark:bg-dark-500 hover:bg-primary-200 hover:text-primary-600 transition disabled:opacity-50"><i class="fa fa-rotate" :class="syncing?'fa-spin':''"></i></button>
+          <button @click="darkMode = !darkMode" class="h-10 w-10 rounded-lg bg-dark-200/80 dark:bg-dark-500 hover:bg-primary-200 hover:text-primary-600 transition">
+            <i class="fa opacity-70" :class="darkMode?'fa-sun':'fa-moon'"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="grow pt-16 flex flex-col">
+    <!-- Alerts -->
+    <template x-if="alert">
+      <div class="mb-0.5" role="alert" :class="{
+        'text-success-700 bg-success-200': alert.type==='success',
+        'text-error-700 bg-error-200': alert.type==='error',
+        'bg-yellow-200 text-yellow-800': alert.type==='warning' }">
+        <div class="container py-3 flex justify-between gap-2">
+          <div><strong class="mr-1" x-text="alert.type.charAt(0).toUpperCase()+alert.type.slice(1)+':'"></strong><span x-text="alert.message"></span></div>
+          <button @click="alert=null"><i class="fa fa-times"></i></button>
+        </div>
+      </div>
+    </template>
+
+    <div x-show="ready && fileError" class="bg-yellow-200 text-yellow-800 text-xs">
+      <div class="container py-2" x-text="'Naya data nahi mil paya, purana saved data dikh raha hai. ' + fileError"></div>
+    </div>
+    <!-- Loading / error screen -->
+    <template x-if="!ready">
+      <div class="container flex-1 flex justify-center items-center">
+        <div class="max-w-md w-full py-8 text-center">
+          <template x-if="syncing">
+            <div><i class="fa fa-circle-notch fa-spin text-3xl text-primary-500"></i>
+            <div class="mt-3 font-bold">Data load ho raha hai... (badi file mein time lagega)</div></div>
+          </template>
+          <template x-if="!syncing && fileError">
+            <div><i class="fa fa-triangle-exclamation text-3xl text-error-500"></i>
+            <div class="mt-3 text-error-500 text-sm" x-text="fileError"></div>
+            <button @click="syncFromServer(null)" class="mt-4 px-4 py-2 rounded bg-primary-500 text-white font-semibold">Dobara try karein</button></div>
+          </template>
+        </div>
+      </div>
+    </template>
+
+    <!-- Search screen -->
+    <template x-if="ready">
+      <div class="container py-2 flex-1 flex flex-col break-words">
+        <div class="mt-5 flex flex-col justify-center text-center gap-2">
+          <h3 class="text-xl font-bold">Search Consumer</h3>
+          <div class="text-xs opacity-60" x-show="fileInfo" x-text="fileInfo ? `${fileInfo.name} · ${fileInfo.count.toLocaleString()} consumers · loaded ${fileInfo.loadedAt}` : ''"></div>
+          <ul class="flex flex-wrap items-center justify-center mt-1 font-medium text-sm gap-2 gap-x-4">
+            <template x-for="opt in ['Name & Address','Mobile Number','Account Id','Meter Number','Old AC No.','Old SC No.']">
+              <li class="flex items-center gap-2">
+                <input :id="'r_'+opt" type="radio" :value="opt" x-model="searchBy" @change="reset" class="form-radio w-4 h-4 shrink-0 cursor-pointer">
+                <label :for="'r_'+opt" class="cursor-pointer" x-text="opt==='Old SC No.'?'SC No.':opt"></label>
+              </li>
+            </template>
+          </ul>
+          <form @submit.prevent="reset(); search()" class="relative mt-3 max-w-2xl mx-auto w-full">
+            <input type="text" x-model="searchString" @input="reset" class="form-input dark:bg-dark-600 px-6 xs:pr-28 rounded-full p-4 focus:ring-0 focus:shadow-md focus:shadow-primary-500/20" placeholder="Search consumer">
+            <button type="submit" class="absolute end-2.5 bottom-2 text-invert-500 bg-primary-500 hover:bg-primary-600 rounded-full px-4 py-2 text-md font-medium transition-all disabled:opacity-50" :disabled="isProcessing">
+              <i class="fas" :class="isProcessing?'fa-circle-notch fa-spin':'fa-search'"></i><span class="ml-2 hidden xs:inline-flex" x-text="isProcessing?'Searching':'Search'"></span>
+            </button>
+          </form>
+        </div>
+
+        <div class="my-4">
+          <div class="flex flex-col md:flex-row gap-1 mb-1 justify-between md:items-center" x-show="total > 0">
+            <div class="text-xs opacity-70"><b x-text="total.toLocaleString()"></b> results for: <b x-text="searchString"></b> in <span x-text="searchBy"></span></div>
+            <div class="text-xs opacity-70">Results generated in: <span x-text="loadTime"></span> sec.</div>
+          </div>
+
+          <ul class="flex flex-col gap-3">
+            <template x-if="results.length == 0">
+              <div class="bg-white dark:bg-dark-600 rounded p-8 flex justify-center text-center text-dark-500 shadow"
+                   x-text="isProcessing ? 'Loading ...' : (searched ? 'Consumer not found!' : 'You can search consumers by their name, address, mobile number, meter number.')"></div>
+            </template>
+
+            <template x-for="(item, i) in results" :key="i">
+              <li class="bg-white dark:bg-dark-700 p-4 rounded shadow">
+                <div class="flex flex-col sm:flex-row justify-between gap-1">
+                  <span class="text-xs font-bold" :class="item.con_status!='In Service'?'text-error-500':'text-success-500'" x-text="item.con_status"></span>
+                  <div class="text-primary-500 text-sm font-bold text-start sm:order-first" x-text="item.name"></div>
+                </div>
+                <div class="inline-flex items-center gap-2">
+                  <a x-show="item.longtiude && item.latitude" class="text-success-500 rounded" :href="`https://www.google.com/maps?q=${item.latitude},${item.longtiude}`" target="_blank" rel="noopener"><i class="fa fa-map-marker fa-sm"></i></a>
+                  <p class="text-xs opacity-80" x-text="item.address"></p>
+                </div>
+                <div class="pt-2 flex flex-col sm:flex-row justify-between">
+                  <div>Account Id: <b x-text="item.acct_id"></b></div>
+                  <div>Mobile: <b x-text="item.mobile_no"></b></div>
+                </div>
+                <div class="flex flex-wrap justify-between gap-1">
+                  <div x-show="item.serial_nbr">Meter No.: <b x-text="item.serial_nbr"></b></div>
+                  <div class="flex gap-1 items-center">
+                    <div x-show="item.load_unit">Load: <b x-text="item.load + ' ' + item.load_unit"></b></div>
+                    <div x-show="item.supply_type">ST: <b x-text="item.supply_type"></b></div>
+                  </div>
+                </div>
+                <div class="pt-2 flex flex-col sm:flex-row justify-between sm:items-center gap-1 text-sm opacity-70">
+                  <div>Outstanding: <b>Rs. <span x-text="item.total_outstanding"></span></b> on <b x-text="fmtDate(item.last_bill_date)"></b></div>
+                  <div>Last Payment: <b>Rs. <span x-text="item.last_pay_amt"></span></b> on <b x-text="fmtDate(item.last_pay_date)"></b></div>
+                </div>
+                <div class="pt-2 flex flex-col sm:flex-row justify-between sm:items-center gap-1 text-sm opacity-70">
+                  <div>Last OK Reading: <b x-text="item.last_ok_reading"></b></div>
+                  <div>Last Bill Date: <b x-text="fmtDate(item.last_bill_date)"></b></div>
+                </div>
+                <div class="text-xs pt-2 mt-4 border-t dark:border-dark-500" x-text="[item.sdo_code, item.substation, item.feeder].filter(Boolean).join(' > ')"></div>
+              </li>
+            </template>
+          </ul>
+
+          <div x-show="total > results.length" class="flex justify-between items-center gap-1 py-4">
+            <button @click.prevent="loadMore" class="px-2.5 py-1 font-bold text-sm text-primary-500">Load more consumers</button>
+            <div class="text-sm opacity-70" x-text="`1 - ${results.length} of ${total.toLocaleString()} items`"></div>
+          </div>
+        </div>
+      </div>
+    </template>
+  </main>
+</div>
+</body>
+</html>
