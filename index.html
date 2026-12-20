@@ -149,7 +149,14 @@
         try {
           const res = await fetch('users.json', { cache: 'no-cache' });
           if (!res.ok) throw new Error('users.json nahi mili (HTTP ' + res.status + ').');
-          const users = await res.json();
+          const txt = await res.text();
+          let users;
+          try { users = JSON.parse(txt); }
+          catch (e) {   // galti se do array/objects paste ho gaye ho to unhe jod do
+            try { users = JSON.parse('[' + txt.replace(/\]\s*\[/g, ',').replace(/\}\s*\{/g, '},{').replace(/^\s*\[/, '').replace(/\]\s*$/, '') + ']'); }
+            catch (e2) { throw new Error('users.json ka format galat hai: ' + e.message); }
+          }
+          if (!Array.isArray(users)) users = [users];
           const rec = users.find(x => String(x.username).trim().toLowerCase() === u);
           if (!rec) { this.errors.username = 'User not found!'; return; }
           if (await sha256(u + ':' + p) !== String(rec.password_sha256).toLowerCase()) { this.errors.password = 'Invalid credentials!'; return; }
